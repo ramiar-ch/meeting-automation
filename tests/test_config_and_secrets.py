@@ -20,6 +20,10 @@ def test_repo_config_matches_the_spec_defaults():
     assert settings.overlap_strategy == "finish_current"
     assert settings.opt_out_keyword == "#nojoin"
     assert settings.poll_interval_minutes == 5
+    assert settings.tick_seconds == 15
+    assert settings.notifications_enabled is True
+    assert settings.joiner == "dry_run"
+    assert settings.state_path == "~/Library/Application Support/zoom-scheduler/state.db"
     assert settings.google_enabled is True
     assert settings.icloud_enabled is True
     policy = settings.policy()
@@ -32,6 +36,8 @@ def test_unknown_key_and_bad_strategy_are_rejected():
         settings_from_dict({"timezone_name": "UTC"})
     with pytest.raises(ConfigError, match="overlap_strategy"):
         settings_from_dict({"overlap_strategy": "always"})
+    with pytest.raises(ConfigError, match="joiner"):
+        settings_from_dict({"joiner": "zoom"})
 
 
 def test_find_config_prefers_the_explicit_path(tmp_path, monkeypatch):

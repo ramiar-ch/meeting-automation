@@ -80,9 +80,7 @@ def test_upcoming_fails_when_neither_calendar_is_authenticated(monkeypatch, caps
     assert "auth icloud" in output
 
 
-def test_later_commands_are_refused(capsys):
-    assert run(["run"]) == 2
-    assert "milestone 2" in capsys.readouterr().err
+def test_test_join_is_refused(capsys):
     assert run(["test-join", "https://zoom.us/j/12345678901"]) == 2
     assert "milestone 3" in capsys.readouterr().err
 

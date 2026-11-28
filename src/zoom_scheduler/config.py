@@ -3,8 +3,9 @@
 import os
 import re
 from dataclasses import dataclass
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta, tzinfo
 from pathlib import Path
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import yaml
 
@@ -12,6 +13,7 @@ from zoom_scheduler.errors import ConfigError
 from zoom_scheduler.policy import Policy
 
 OVERLAP_STRATEGIES = ("finish_current", "switch_on_start")
+JOINERS = ("dry_run",)
 
 _TOP_LEVEL = {
     "poll_interval_minutes",
@@ -26,6 +28,10 @@ _TOP_LEVEL = {
     "timezone",
     "exclude_calendar_name_patterns",
     "log_path",
+    "tick_seconds",
+    "state_path",
+    "notifications_enabled",
+    "joiner",
     "google",
     "icloud",
 }
@@ -51,6 +57,10 @@ class Settings:
         r"(?i)^siri suggestions$",
     )
     log_path: str = "~/Library/Logs/zoom-scheduler/scheduler.log"
+    tick_seconds: int = 15
+    state_path: str = "~/Library/Application Support/zoom-scheduler/state.db"
+    notifications_enabled: bool = True
+    joiner: str = "dry_run"
     google_enabled: bool = True
     google_mode: str = "selected"
     google_calendar_ids: tuple[str, ...] = ()
@@ -117,6 +127,12 @@ def settings_from_dict(data: dict) -> Settings:
     mode = _string(google.get("mode", "selected"), "google.mode")
     if mode not in {"selected", "ids"}:
         raise ConfigError("google.mode must be 'selected' or 'ids'")
+    joiner = _string(data.get("joiner", "dry_run"), "joiner")
+    if joiner not in JOINERS:
+        raise ConfigError(f"joiner must be one of: {', '.join(JOINERS)}")
+    state_path = _string(data.get("state_path", Settings.state_path), "state_path")
+    if not state_path.strip():
+        raise ConfigError("state_path must not be empty")
     timezone = data.get("timezone", None)
     if timezone is not None:
         timezone = _string(timezone, "timezone") or None
@@ -139,6 +155,10 @@ def settings_from_dict(data: dict) -> Settings:
         timezone=timezone,
         exclude_calendar_name_patterns=patterns,
         log_path=_string(data.get("log_path", Settings.log_path), "log_path"),
+        tick_seconds=_int_in(data, "tick_seconds", 15, minimum=1),
+        state_path=state_path,
+        notifications_enabled=_bool(data.get("notifications_enabled", True), "notifications_enabled"),
+        joiner=joiner,
         google_enabled=_bool(google.get("enabled", True), "google.enabled"),
         google_mode=mode,
         google_calendar_ids=tuple(_string_list(google.get("calendar_ids", []), "google.calendar_ids")),
@@ -214,6 +234,18 @@ def _string_list(value: object, name: str) -> list[str]:
     if not isinstance(value, list) or not all(isinstance(item, str) for item in value):
         raise ConfigError(f"{name} must be a list of strings")
     return list(value)
+
+
+def resolve_timezone(name: str | None) -> tzinfo:
+    """Zone used when printing times. An empty name means the local zone."""
+
+    if not name:
+        local = datetime.now().astimezone().tzinfo
+        return local if local is not None else UTC
+    try:
+        return ZoneInfo(name)
+    except ZoneInfoNotFoundError as exc:
+        raise ConfigError(f"unknown timezone {name}") from exc
 
 
 def _compile(pattern: str, name: str) -> None:

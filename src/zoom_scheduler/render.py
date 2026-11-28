@@ -5,6 +5,7 @@ from datetime import datetime, tzinfo
 
 from zoom_scheduler.calendar_sources.collect import FetchReport, SourceReport
 from zoom_scheduler.link_parser import display_url
+from zoom_scheduler.occurrence import occurrence_key
 from zoom_scheduler.policy import Plan
 
 
@@ -17,6 +18,7 @@ def render_text(
     horizon: datetime,
     overlap_strategy: str,
     reveal_passcodes: bool,
+    skipped_keys: set[str] | None = None,
 ) -> str:
     lines: list[str] = []
     lines.append(f"Upcoming Zoom meetings through {_when(horizon, zone)} ({_zone_name(zone, now)})")
@@ -43,7 +45,14 @@ def render_text(
             current_day = day
             lines.append("")
             lines.append(_day(plan.meeting.start, zone))
-        lines.extend(_meeting_lines(plan, zone, reveal_passcodes))
+        lines.extend(
+            _meeting_lines(
+                plan,
+                zone,
+                reveal_passcodes,
+                user_skipped=occurrence_key(plan.meeting) in (skipped_keys or set()),
+            )
+        )
     return "\n".join(lines)
 
 
@@ -55,13 +64,22 @@ def render_json(
     now: datetime,
     reveal_passcodes: bool,
     overlap_strategy: str,
+    skipped_keys: set[str] | None = None,
 ) -> str:
     payload = {
         "generated_at": now.isoformat(),
         "timezone": _zone_name(zone, now),
         "overlap_strategy": overlap_strategy,
         "sources": [_source_json(source) for source in report.sources],
-        "meetings": [_meeting_json(plan, zone, reveal_passcodes) for plan in plans],
+        "meetings": [
+            _meeting_json(
+                plan,
+                zone,
+                reveal_passcodes,
+                user_skipped=occurrence_key(plan.meeting) in (skipped_keys or set()),
+            )
+            for plan in plans
+        ],
     }
     return json.dumps(payload, indent=2)
 
@@ -82,10 +100,12 @@ def _source_lines(report: FetchReport) -> list[str]:
     return lines
 
 
-def _meeting_lines(plan: Plan, zone: tzinfo, reveal: bool) -> list[str]:
+def _meeting_lines(plan: Plan, zone: tzinfo, reveal: bool, *, user_skipped: bool = False) -> list[str]:
     meeting = plan.meeting
     title = " ".join(meeting.title.split()) or "(untitled)"
     clock = f"{_clock(meeting.start, meeting.end, zone)}  {title}"
+    if user_skipped and not plan.skip_reason:
+        clock = f"{clock}  user-skipped"
     if plan.skip_reason:
         lines = [f"  {clock}  skipped: {plan.skip_reason}"]
     else:
@@ -116,7 +136,7 @@ def _meeting_lines(plan: Plan, zone: tzinfo, reveal: bool) -> list[str]:
     return lines
 
 
-def _meeting_json(plan: Plan, zone: tzinfo, reveal: bool) -> dict:
+def _meeting_json(plan: Plan, zone: tzinfo, reveal: bool, *, user_skipped: bool = False) -> dict:
     meeting = plan.meeting
     zoom = meeting.zoom
     body = {
@@ -126,6 +146,7 @@ def _meeting_json(plan: Plan, zone: tzinfo, reveal: bool) -> dict:
         "all_day": meeting.all_day,
         "declined": meeting.declined,
         "skip_reason": plan.skip_reason,
+        "user_skipped": user_skipped,
         "notify_at": _iso(plan.notify_at, zone),
         "join_at": _iso(plan.join_at, zone),
         "leave_at": _iso(plan.leave_at, zone),

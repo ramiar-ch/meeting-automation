@@ -1,4 +1,4 @@
-"""Command line. Milestone 1 implements `upcoming` and `auth`."""
+"""Command line."""
 
 import argparse
 import getpass
@@ -7,14 +7,20 @@ import logging
 import sys
 from datetime import datetime, timedelta
 from pathlib import Path
-from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from google_auth_oauthlib.flow import InstalledAppFlow
 
+from zoom_scheduler.audit import configure_logging, log_decision
 from zoom_scheduler.calendar_sources.collect import fetch_meetings
 from zoom_scheduler.calendar_sources.google import GOOGLE_SCOPE
-from zoom_scheduler.config import find_config, load_settings
+from zoom_scheduler.config import find_config, load_settings, resolve_timezone
+from zoom_scheduler.daemon import Daemon
 from zoom_scheduler.errors import ConfigError
+from zoom_scheduler.joiners.dry_run import DryRunJoiner
+from zoom_scheduler.matching import match_plans, match_skips
+from zoom_scheduler.notifier.mac import MacNotifier
+from zoom_scheduler.notifier.null import NullNotifier
+from zoom_scheduler.occurrence import occurrence_key, utc_iso
 from zoom_scheduler.policy import plan_meetings, visible_plans
 from zoom_scheduler.render import render_json, render_text
 from zoom_scheduler.secrets import (
@@ -25,6 +31,8 @@ from zoom_scheduler.secrets import (
     ICLOUD_APP_PASSWORD,
     set_secret,
 )
+from zoom_scheduler.state import Skip, State, daemon_running, read_skip_keys
+from zoom_scheduler.status_view import format_status, status_json
 
 
 def main(argv: list[str] | None = None) -> None:
@@ -40,6 +48,9 @@ def run(argv: list[str] | None = None) -> int:
     except ConfigError as exc:
         print(exc, file=sys.stderr)
         return 2
+    except OSError as exc:
+        print(f"Could not open the scheduler state: {exc}", file=sys.stderr)
+        return 2
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -48,7 +59,7 @@ def _parser() -> argparse.ArgumentParser:
 
     parser = argparse.ArgumentParser(
         prog="zoom-scheduler",
-        description="Read Zoom meetings from Google Calendar and iCloud. Joining is not built yet.",
+        description="Notify, join, and leave Zoom meetings from your calendars. Milestone 2 does not open Zoom.",
     )
     commands = parser.add_subparsers(dest="command", required=True)
 
@@ -69,19 +80,30 @@ def _parser() -> argparse.ArgumentParser:
     icloud.add_argument("--apple-id", help="Apple ID email. Prompted when omitted")
     icloud.set_defaults(func=cmd_auth_icloud)
 
-    for name, milestone in (
-        ("run", "milestone 2, the dry-run scheduler"),
-        ("dry-run", "milestone 2, the dry-run scheduler"),
-        ("status", "milestone 2"),
-        ("skip", "milestone 2"),
-        ("test-join", "milestone 3, the Zoom client"),
+    for name, help_text, warn in (
+        ("dry-run", "Run the scheduler and log joins without opening Zoom", False),
+        ("run", "Run the scheduler. Milestone 2 still only logs joins", True),
     ):
-        command = commands.add_parser(name, help=f"Not built yet ({milestone})")
-        if name == "skip":
-            command.add_argument("meeting", help="Meeting to skip")
-        if name == "test-join":
-            command.add_argument("url", help="Zoom URL to join")
-        command.set_defaults(func=lambda _args, milestone=milestone: _not_yet(milestone))
+        command = commands.add_parser(name, parents=[common], help=help_text)
+        command.add_argument("--once", action="store_true", help="Poll, tick once, print the plan, then exit")
+        command.add_argument("--debug", action="store_true", help="Log passcodes")
+        command.set_defaults(func=cmd_run, warn_real_join=warn)
+
+    status = commands.add_parser("status", parents=[common], help="Show the daemon, the plan, skips, and conflicts")
+    status.add_argument("--json", action="store_true", help="Print JSON")
+    status.set_defaults(func=cmd_status)
+
+    skip = commands.add_parser("skip", parents=[common], help="Don't join one occurrence")
+    skip.add_argument("meeting", help="Occurrence key, meeting id and start, or a title")
+    skip.set_defaults(func=cmd_skip)
+
+    unskip = commands.add_parser("unskip", parents=[common], help="Join an occurrence that was skipped")
+    unskip.add_argument("meeting", help="Occurrence key, meeting id and start, or a title")
+    unskip.set_defaults(func=cmd_unskip)
+
+    test_join = commands.add_parser("test-join", help="Not built yet (milestone 3, the Zoom client)")
+    test_join.add_argument("url", help="Zoom URL to join")
+    test_join.set_defaults(func=lambda _args: _not_yet("milestone 3, the Zoom client"))
     return parser
 
 
@@ -92,13 +114,14 @@ def cmd_upcoming(args: argparse.Namespace) -> int:
     now = datetime.now().astimezone()
     days = settings.lookahead_days if args.days is None else args.days
     horizon = now + timedelta(days=days)
-    zone = _zone(settings.timezone)
+    zone = resolve_timezone(settings.timezone)
     report = fetch_meetings(settings, now - timedelta(minutes=1), horizon)
     plans = visible_plans(
         plan_meetings(list(report.meetings), settings.policy(), now),
         now,
         horizon,
     )
+    skipped = read_skip_keys(settings.state_path)
     if args.json:
         print(
             render_json(
@@ -108,6 +131,7 @@ def cmd_upcoming(args: argparse.Namespace) -> int:
                 now=now,
                 reveal_passcodes=args.show_passcodes,
                 overlap_strategy=settings.overlap_strategy,
+                skipped_keys=skipped,
             )
         )
     else:
@@ -120,6 +144,7 @@ def cmd_upcoming(args: argparse.Namespace) -> int:
                 horizon=horizon,
                 overlap_strategy=settings.overlap_strategy,
                 reveal_passcodes=args.show_passcodes,
+                skipped_keys=skipped,
             )
         )
     failures = [source for source in report.sources if not source.ok]
@@ -128,6 +153,120 @@ def cmd_upcoming(args: argparse.Namespace) -> int:
     if failures:
         return 1
     return 0
+
+
+def cmd_run(args: argparse.Namespace) -> int:
+    settings = load_settings(find_config(args.config))
+    configure_logging(settings.log_path, foreground=True, debug=bool(args.debug))
+    if args.warn_real_join:
+        logging.getLogger("zoom_scheduler").warning(
+            "joining not enabled until Milestone 3; using the dry-run joiner"
+        )
+    notifier = MacNotifier() if settings.notifications_enabled else NullNotifier()
+    daemon = Daemon(
+        settings,
+        joiner=DryRunJoiner(debug=bool(args.debug)),
+        notifier=notifier,
+        state=State(settings.state_path),
+        once=bool(args.once),
+        debug=bool(args.debug),
+        fetch=fetch_meetings,
+    )
+    return daemon.serve()
+
+
+def cmd_status(args: argparse.Namespace) -> int:
+    settings = load_settings(find_config(args.config))
+    now = datetime.now().astimezone()
+    zone = resolve_timezone(settings.timezone)
+    running = daemon_running(settings.state_path)
+    payload = None
+    skips: list[Skip] = []
+    path = Path(settings.state_path).expanduser()
+    if path.is_file():
+        state = State(path)
+        try:
+            payload = state.read_snapshot()
+            skips = state.skips()
+        finally:
+            state.close()
+    if args.json:
+        print(status_json(payload, running=running, skips=skips))
+    else:
+        print(format_status(payload, running=running, skips=skips, zone=zone, now=now))
+    return 0
+
+
+def cmd_skip(args: argparse.Namespace) -> int:
+    return _change_skip(args, remove=False)
+
+
+def cmd_unskip(args: argparse.Namespace) -> int:
+    return _change_skip(args, remove=True)
+
+
+def _change_skip(args: argparse.Namespace, *, remove: bool) -> int:
+    settings = load_settings(find_config(args.config))
+    configure_logging(settings.log_path, foreground=True, debug=False)
+    now = datetime.now().astimezone()
+    state = State(settings.state_path)
+    try:
+        if remove:
+            matches = match_skips(args.meeting, state.skips())
+            if not matches:
+                print(f"No skipped meeting matches {args.meeting!r}.", file=sys.stderr)
+                return 1
+            if len(matches) > 1:
+                print("Ambiguous query. Candidates:")
+                for skip in matches:
+                    print(f"  {skip.occurrence_key}  {skip.title}")
+                return 1
+            chosen = matches[0]
+            state.remove_skip(chosen.occurrence_key)
+            state.clear_attendance(chosen.occurrence_key)
+            log_decision(f"UNSKIP key={chosen.occurrence_key}")
+            print(f"Restored {chosen.title} ({chosen.occurrence_key})")
+            return 0
+        plans = _plans_for_skip(settings, now)
+        matches = match_plans(args.meeting, plans)
+        if not matches:
+            print(f"No meeting matches {args.meeting!r}.", file=sys.stderr)
+            return 1
+        if len(matches) > 1:
+            print("Ambiguous query. Candidates:")
+            for plan in matches:
+                print(f"  {occurrence_key(plan.meeting)}  {plan.meeting.title}")
+            return 1
+        plan = matches[0]
+        key = occurrence_key(plan.meeting)
+        if key in state.skip_keys():
+            print(f"Already skipped {plan.meeting.title} ({key})")
+            return 0
+        leave_at = plan.leave_at or plan.meeting.end
+        state.add_skip(
+            Skip(
+                occurrence_key=key,
+                title=plan.meeting.title,
+                start_utc=utc_iso(plan.meeting.start),
+                leave_at_utc=utc_iso(leave_at),
+                created_at=utc_iso(now),
+            )
+        )
+        log_decision(f"SKIP_USER key={key}")
+        print(f"Skipped {plan.meeting.title} ({key})")
+        return 0
+    finally:
+        state.close()
+
+
+def _plans_for_skip(settings, now: datetime):
+    horizon = now + timedelta(days=7)
+    report = fetch_meetings(settings, now - timedelta(hours=1), horizon)
+    return visible_plans(
+        plan_meetings(list(report.meetings), settings.policy(), now),
+        now,
+        horizon,
+    )
 
 
 def cmd_auth_google(args: argparse.Namespace) -> int:
@@ -187,10 +326,5 @@ def _not_yet(milestone: str) -> int:
     return 2
 
 
-def _zone(name: str | None):
-    if not name:
-        return datetime.now().astimezone().tzinfo
-    try:
-        return ZoneInfo(name)
-    except ZoneInfoNotFoundError as exc:
-        raise ConfigError(f"unknown timezone {name}") from exc
+if __name__ == "__main__":
+    main()

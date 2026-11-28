@@ -27,6 +27,14 @@ exclude_calendar_name_patterns:
 
 log_path: ~/Library/Logs/zoom-scheduler/scheduler.log
 
+# How often the daemon wakes to check for due actions.
+tick_seconds: 15
+# Ledger, skips, and the status snapshot. The directory is created if needed.
+state_path: ~/Library/Application Support/zoom-scheduler/state.db
+notifications_enabled: true
+# Milestone 2 only ships dry_run. `run` uses it and says so.
+joiner: dry_run
+
 google:
   enabled: true
   # selected: calendars checked in Google Calendar

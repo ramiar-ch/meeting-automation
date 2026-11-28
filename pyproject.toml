@@ -1,0 +1,33 @@
+[project]
+name = "zoom-scheduler"
+version = "0.1.0"
+description = "Join and leave Zoom meetings from your calendars"
+readme = "README.md"
+authors = [
+    { name = "Ramiar", email = "ramiar.chowdhury@gmail.com" }
+]
+requires-python = ">=3.11"
+dependencies = [
+    "caldav>=3.7.0",                 # iCloud CalDAV
+    "google-auth>=2.63.1",           # refresh the Calendar OAuth token
+    "google-auth-oauthlib>=1.5.0",   # one-time desktop OAuth
+    "icalendar>=7.3.2",              # parse VEVENT data from CalDAV
+    "keyring>=25.7.0",               # macOS Keychain
+    "pyyaml>=6.0.4",                 # config.yaml
+    "requests>=2.34.2",              # Google Calendar REST calls
+]
+
+[project.scripts]
+zoom-scheduler = "zoom_scheduler.cli:main"
+
+[build-system]
+requires = ["uv_build>=0.12.9,<0.13.0"]
+build-backend = "uv_build"
+
+[dependency-groups]
+dev = [
+    "pytest>=9.2.0",
+]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

@@ -1,0 +1,12 @@
+.venv/
+__pycache__/
+.pytest_cache/
+*.py[cod]
+.uv-cache/
+.secrets/
+client_secret*.json
+credentials.json
+token.json
+*.db
+logs/
+.DS_Store

@@ -1,0 +1,41 @@
+# Zoom auto-join scheduler.
+# Secrets are not stored here. They go in the macOS Keychain
+# (zoom-scheduler auth ...) with an environment-variable fallback
+# named ZOOM_SCHED_<SECRET_NAME>, for a future cloud VM.
+
+poll_interval_minutes: 5
+lookahead_days: 7
+
+join_lead_minutes: 1
+notify_lead_minutes: 5
+leave_grace_minutes: 5
+hard_cap_hours: 3
+late_join_remaining_fraction: 0.5
+# Applied by the scheduler in the next milestone. upcoming only flags overlaps.
+overlap_strategy: finish_current  # finish_current | switch_on_start
+opt_out_keyword: "#nojoin"
+
+# IANA name used when printing times. Omit to use the Mac's local zone.
+# timezone: Europe/London
+
+# Display names skipped when discovering calendars. An explicit calendar
+# list below is not filtered by these patterns.
+exclude_calendar_name_patterns:
+  - "(?i)^birthdays?$"
+  - "(?i)holiday"
+  - "(?i)^siri suggestions$"
+
+log_path: ~/Library/Logs/zoom-scheduler/scheduler.log
+
+google:
+  enabled: true
+  # selected: calendars checked in Google Calendar
+  # ids: only the ids listed below
+  mode: selected
+  calendar_ids: []
+
+icloud:
+  enabled: true
+  # Empty: every calendar except the exclude patterns.
+  # Otherwise an exact (case-insensitive) display-name allowlist.
+  calendar_names: []

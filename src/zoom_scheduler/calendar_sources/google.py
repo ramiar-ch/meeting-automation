@@ -1,6 +1,6 @@
 """Read-only Google Calendar client.
 
-OAuth scope is calendar.readonly. The refresh token lives in the keychain.
+OAuth scope is calendar.readonly. Credentials come from the secrets file or env.
 Zoom links are read from conferenceData, then location, then description.
 """
 

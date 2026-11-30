@@ -1,10 +1,19 @@
+import os
+import stat
 from pathlib import Path
 
 import pytest
 
 from zoom_scheduler.config import find_config, load_settings, settings_from_dict
 from zoom_scheduler.errors import ConfigError
-from zoom_scheduler.secrets import env_var, get_secret, redact
+from zoom_scheduler.secrets import (
+    GOOGLE_REFRESH_TOKEN,
+    env_var,
+    get_secret,
+    redact,
+    secrets_path,
+    set_secret,
+)
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -49,24 +58,37 @@ def test_find_config_prefers_the_explicit_path(tmp_path, monkeypatch):
     assert load_settings(explicit).lookahead_days == 2
 
 
-def test_keyring_wins_over_the_environment(monkeypatch):
-    monkeypatch.setattr(
-        "zoom_scheduler.secrets.keyring.get_password",
-        lambda service, name: "from-keyring",
-    )
-    monkeypatch.setenv(env_var("icloud_apple_id"), "from-env")
+def test_environment_overrides_the_secrets_file(tmp_path, monkeypatch):
+    file_path = tmp_path / "secrets.yaml"
+    monkeypatch.setenv("ZOOM_SCHED_SECRETS", str(file_path))
+    set_secret(GOOGLE_REFRESH_TOKEN, "from-file")
+    monkeypatch.setenv(env_var("google_refresh_token"), "from-env")
 
-    assert get_secret("icloud_apple_id") == "from-keyring"
+    assert get_secret("google_refresh_token") == "from-env"
 
 
-def test_environment_is_the_fallback_when_the_keychain_is_empty_or_broken(monkeypatch):
-    monkeypatch.setattr("zoom_scheduler.secrets.keyring.get_password", lambda service, name: None)
-    monkeypatch.setenv(env_var("google_refresh_token"), "env-token")
-    assert get_secret("google_refresh_token") == "env-token"
+def test_the_secrets_file_is_used_when_the_environment_is_empty(tmp_path, monkeypatch):
+    file_path = tmp_path / "secrets.yaml"
+    monkeypatch.setenv("ZOOM_SCHED_SECRETS", str(file_path))
+    monkeypatch.delenv(env_var("google_refresh_token"), raising=False)
+    set_secret(GOOGLE_REFRESH_TOKEN, "file-token")
 
-    def broken(service, name):
-        raise OSError("keychain unavailable")
+    assert get_secret("google_refresh_token") == "file-token"
+    mode = stat.S_IMODE(file_path.stat().st_mode)
+    assert mode == 0o600
+    assert "file-token" not in (ROOT / "config.yaml").read_text()
 
-    monkeypatch.setattr("zoom_scheduler.secrets.keyring.get_password", broken)
-    assert get_secret("google_refresh_token") == "env-token"
+
+def test_set_secret_writes_only_known_keys(tmp_path, monkeypatch):
+    file_path = tmp_path / "secrets.yaml"
+    monkeypatch.setenv("ZOOM_SCHED_SECRETS", str(file_path))
+    set_secret(GOOGLE_REFRESH_TOKEN, "token-a")
+    set_secret("google_client_id", "cid")
+    loaded = file_path.read_text(encoding="utf-8")
+    assert "google_client_id" in loaded
+    assert "google_refresh_token" in loaded
+    assert secrets_path() == file_path
+
+
+def test_redact_hides_secret_values():
     assert redact("token env-token leaked", "env-token") == "token *** leaked"

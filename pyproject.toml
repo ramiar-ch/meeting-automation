@@ -12,7 +12,6 @@ dependencies = [
     "google-auth>=2.63.1",           # refresh the Calendar OAuth token
     "google-auth-oauthlib>=1.5.0",   # one-time desktop OAuth
     "icalendar>=7.3.2",              # parse VEVENT data from CalDAV
-    "keyring>=25.7.0",               # macOS Keychain
     "pyyaml>=6.0.4",                 # config.yaml
     "requests>=2.34.2",              # Google Calendar REST calls
 ]

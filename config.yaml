@@ -1,7 +1,6 @@
 # Zoom auto-join scheduler.
-# Secrets are not stored here. They go in the macOS Keychain
-# (zoom-scheduler auth ...) with an environment-variable fallback
-# named ZOOM_SCHED_<SECRET_NAME>, for a future cloud VM.
+# Secrets are not stored here. They go in ~/.config/zoom-scheduler/secrets.yaml
+# (zoom-scheduler auth ...) or as ZOOM_SCHED_<SECRET_NAME> environment variables.
 
 poll_interval_minutes: 5
 lookahead_days: 7

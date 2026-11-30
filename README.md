@@ -8,7 +8,7 @@ Phase 1 reads Google Calendar and iCloud and decides when a meeting would be not
 uv sync
 ```
 
-Settings live in `config.yaml`. Secrets go in the macOS Keychain under the service `zoom-scheduler`. If the keychain has no value, the process falls back to `ZOOM_SCHED_<NAME>` (for a future VM).
+Settings live in `config.yaml`. Calendar credentials live in `~/.config/zoom-scheduler/secrets.yaml` (mode `0600`) or as environment variables `ZOOM_SCHED_<NAME>`. The environment overrides the file. Override the file path with `ZOOM_SCHED_SECRETS`.
 
 ### Google Calendar
 
@@ -21,7 +21,7 @@ Settings live in `config.yaml`. Secrets go in the macOS Keychain under the servi
 uv run zoom-scheduler auth google --client-secrets ~/Downloads/client_secret_....json
 ```
 
-A browser opens for consent. The refresh token is stored in the keychain. The JSON file is not copied into this repo.
+A browser opens for consent. The refresh token is stored in the secrets file. The JSON file is not copied into this repo.
 
 ### iCloud
 
@@ -104,7 +104,7 @@ Check the window by hand:
 11. Passcodes and `pwd` values stay hidden until Reveal, and they are absent from the log of a scheduler the window starts.
 12. Settings rejects a bad timezone, a bad regular expression, an unknown overlap choice, and a non-boolean, and a failed save leaves the file unchanged.
 13. Saving while a scheduler is running says that scheduler is still on the old settings.
-14. Google and iCloud setup stores keychain items and never shows them.
+14. Google and iCloud setup writes the secrets file and never shows the values.
 15. Refresh and Google sign-in leave the window responsive.
 
 ## Dependencies
@@ -112,7 +112,6 @@ Check the window by hand:
 | Package | Why |
 | --- | --- |
 | `pyyaml` | `config.yaml` |
-| `keyring` | macOS Keychain |
 | `google-auth`, `google-auth-oauthlib` | Calendar OAuth, read-only |
 | `requests` | Calendar REST calls |
 | `caldav` | iCloud CalDAV |

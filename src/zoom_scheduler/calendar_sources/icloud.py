@@ -1,7 +1,7 @@
 """Read-only iCloud calendar via CalDAV.
 
 Authentication is the Apple ID plus an app-specific password, stored in
-the keychain. The server is https://caldav.icloud.com/.
+the secrets file or env. The server is https://caldav.icloud.com/.
 """
 
 import logging

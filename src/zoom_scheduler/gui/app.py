@@ -138,7 +138,6 @@ class MainWindow(QMainWindow):
         self._home_timer.timeout.connect(self.refresh_home)
         self._home_timer.start()
         self.refresh_home()
-        self.refresh_connections()
 
     def start_scheduler(self) -> None:
         self.control.start(self.config_path)

@@ -55,8 +55,8 @@ def test_upcoming_json_omits_the_passcode_unless_asked(monkeypatch, capsys):
     assert "secret-pass" in revealed
 
 
-def test_upcoming_fails_when_neither_calendar_is_authenticated(monkeypatch, capsys):
-    monkeypatch.setattr("zoom_scheduler.secrets.keyring.get_password", lambda service, name: None)
+def test_upcoming_fails_when_neither_calendar_is_authenticated(monkeypatch, tmp_path, capsys):
+    monkeypatch.setenv("ZOOM_SCHED_SECRETS", str(tmp_path / "empty-secrets.yaml"))
     for name in (
         "ZOOM_SCHED_GOOGLE_CLIENT_ID",
         "ZOOM_SCHED_GOOGLE_CLIENT_SECRET",

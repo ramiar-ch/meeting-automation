@@ -496,7 +496,7 @@ def icloud_connected(present: dict[str, bool]) -> str:
 
 
 def credentials_present(names: tuple[str, ...], getter) -> dict[str, bool]:
-    """Whether each keychain item exists. Values are never returned."""
+    """Whether each stored secret is set. Values are never returned."""
 
     return {name: bool(getter(name)) for name in names}
 

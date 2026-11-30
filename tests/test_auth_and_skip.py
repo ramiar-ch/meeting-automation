@@ -75,7 +75,7 @@ def test_auth_google_stores_credentials_without_echoing_them(tmp_path, monkeypat
     result = auth_google(path)
 
     assert result.code == 0
-    assert "macOS Keychain" in result.stdout
+    assert "Stored Google Calendar credentials in" in result.stdout
     assert "calendar.readonly" in result.stdout
     assert "not saved" in result.stdout
     assert "refresh-token" not in result.stdout
@@ -149,7 +149,7 @@ def test_auth_icloud_stores_both_values_and_rejects_a_blank(monkeypatch):
 
     saved = auth_icloud("me@icloud.com", "app-pass")
     assert saved.code == 0
-    assert "macOS Keychain" in saved.stdout
+    assert "Stored iCloud CalDAV credentials in" in saved.stdout
     assert "app-pass" not in saved.stdout
     assert stored == {"icloud_apple_id": "me@icloud.com", "icloud_app_password": "app-pass"}
 

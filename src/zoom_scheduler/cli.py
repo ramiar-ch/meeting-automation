@@ -30,6 +30,7 @@ from zoom_scheduler.secrets import (
     GOOGLE_REFRESH_TOKEN,
     ICLOUD_APPLE_ID,
     ICLOUD_APP_PASSWORD,
+    secrets_path,
     set_secret,
 )
 from zoom_scheduler.state import Skip, State, daemon_running, read_skip_keys
@@ -70,7 +71,7 @@ def _parser() -> argparse.ArgumentParser:
     upcoming.add_argument("--show-passcodes", action="store_true", help="Print Zoom passcodes")
     upcoming.set_defaults(func=cmd_upcoming)
 
-    auth = commands.add_parser("auth", help="Store calendar credentials in the macOS Keychain")
+    auth = commands.add_parser("auth", help="Store calendar credentials in the secrets file")
     auth_commands = auth.add_subparsers(dest="provider", required=True)
 
     google = auth_commands.add_parser("google", help="OAuth for Google Calendar, read-only")
@@ -344,7 +345,7 @@ def auth_google(client_secrets: Path, *, timeout_seconds: int | None = None) -> 
     return CommandResult(
         0,
         stdout=(
-            "Stored Google Calendar credentials in the macOS Keychain (service: zoom-scheduler).\n"
+            f"Stored Google Calendar credentials in {secrets_path()}.\n"
             "Scope: calendar.readonly. The client JSON is not saved.\n"
         ),
     )
@@ -364,7 +365,7 @@ def auth_icloud(apple_id: str, password: str) -> CommandResult:
         return CommandResult(2, stderr=f"{exc}\n")
     return CommandResult(
         0,
-        stdout="Stored iCloud CalDAV credentials in the macOS Keychain (service: zoom-scheduler).\n",
+        stdout=f"Stored iCloud CalDAV credentials in {secrets_path()}.\n",
     )
 
 

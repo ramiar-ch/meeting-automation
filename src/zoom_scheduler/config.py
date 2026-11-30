@@ -1,4 +1,4 @@
-"""Load config.yaml. Defaults match the scheduling policy in the spec."""
+"""Load and save config.yaml. Defaults match the scheduling policy in the spec."""
 
 import os
 import re
@@ -234,6 +234,90 @@ def _string_list(value: object, name: str) -> list[str]:
     if not isinstance(value, list) or not all(isinstance(item, str) for item in value):
         raise ConfigError(f"{name} must be a list of strings")
     return list(value)
+
+
+def save_settings(path: Path, data: dict) -> Settings:
+    """Validate ``data`` and replace ``path``.
+
+    A ``ConfigError`` writes nothing. An empty timezone is omitted, because
+    loading treats a missing timezone and an empty one the same way: the Mac's
+    local zone. The previous file is kept as ``<name>.bak``.
+    """
+
+    settings = settings_from_dict(data)
+    resolve_timezone(settings.timezone)
+    text = _dump_settings(settings)
+    destination = Path(path)
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    temporary = destination.with_name(destination.name + ".tmp")
+    payload = text.encode("utf-8")
+    fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o644)
+    try:
+        view = memoryview(payload)
+        while view:
+            written = os.write(fd, view)
+            view = view[written:]
+        os.fsync(fd)
+    except Exception:
+        os.close(fd)
+        temporary.unlink(missing_ok=True)
+        raise
+    os.close(fd)
+    try:
+        if destination.is_file():
+            backup = destination.with_name(destination.name + ".bak")
+            _copy_bytes(destination, backup)
+        os.replace(temporary, destination)
+    except Exception:
+        temporary.unlink(missing_ok=True)
+        raise
+    return settings
+
+
+def _copy_bytes(source: Path, dest: Path) -> None:
+    dest.write_bytes(source.read_bytes())
+
+
+def _dump_settings(settings: Settings) -> str:
+    document: dict = {
+        "poll_interval_minutes": settings.poll_interval_minutes,
+        "lookahead_days": settings.lookahead_days,
+        "join_lead_minutes": settings.join_lead_minutes,
+        "notify_lead_minutes": settings.notify_lead_minutes,
+        "leave_grace_minutes": settings.leave_grace_minutes,
+        "hard_cap_hours": settings.hard_cap_hours,
+        "late_join_remaining_fraction": settings.late_join_remaining_fraction,
+        "overlap_strategy": settings.overlap_strategy,
+        "opt_out_keyword": settings.opt_out_keyword,
+    }
+    if settings.timezone:
+        document["timezone"] = settings.timezone
+    document.update(
+        {
+            "exclude_calendar_name_patterns": list(settings.exclude_calendar_name_patterns),
+            "log_path": settings.log_path,
+            "tick_seconds": settings.tick_seconds,
+            "state_path": settings.state_path,
+            "notifications_enabled": settings.notifications_enabled,
+            "joiner": settings.joiner,
+            "google": {
+                "enabled": settings.google_enabled,
+                "mode": settings.google_mode,
+                "calendar_ids": list(settings.google_calendar_ids),
+            },
+            "icloud": {
+                "enabled": settings.icloud_enabled,
+                "calendar_names": list(settings.icloud_calendar_names),
+            },
+        }
+    )
+    body = yaml.safe_dump(document, sort_keys=False, allow_unicode=True, width=1000)
+    header = (
+        "# The Zoom scheduler window manages this file.\n"
+        "# Comments are not preserved.\n"
+        "\n"
+    )
+    return header + body
 
 
 def resolve_timezone(name: str | None) -> tzinfo:

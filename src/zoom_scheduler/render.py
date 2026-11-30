@@ -210,6 +210,11 @@ def _when(value: datetime, zone: tzinfo) -> str:
     return f"{_day(value, zone)} {local:%H:%M}"
 
 
+clock = _clock
+day = _day
+hm = _hm
+
+
 def _zone_name(zone: tzinfo, now: datetime) -> str:
     key = getattr(zone, "key", None)
     if isinstance(key, str) and key:

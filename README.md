@@ -72,6 +72,41 @@ Notifications are macOS notifications through `osascript`. They may show up unde
 
 Ctrl-C finishes the current tick, writes the snapshot, and exits.
 
+## Window
+
+The desktop window does the same things as the commands above: it shows what the scheduler will do, skips and restores a meeting, edits `config.yaml`, connects the calendars, and starts or stops the scheduler. It does not open Zoom. While `joiner` is `dry_run`, Home says it is in practice mode.
+
+PySide6 is optional so a normal install stays small. The pin is `PySide6>=6.12.0` because 6.12 is the current 6.x release: it follows the Mac's light and dark appearance, and the wheel is a universal2 abi3 build that runs on this project's Python.
+
+```bash
+uv run --extra gui zoom-scheduler-gui
+uv run --extra gui zoom-scheduler-gui --config /path/to/config.yaml
+```
+
+Double-click `scripts/Open Zoom Scheduler.command` in Finder. It changes into this repo and runs the same command. The config path is the repo `config.yaml` when you launch it from here, because that file is in the working directory. The path is shown at the top of Settings. Passcodes stay hidden unless you turn on Reveal for that window. Reveal is not saved.
+
+Saving Settings rewrites that file. Comments are not kept. The previous file is copied to `config.yaml.bak` first.
+
+A scheduler this window starts stops when the window closes, after a confirmation. One started in a terminal is left alone.
+
+Check the window by hand:
+
+1. With no scheduler and no snapshot, Home says the calendars have not been checked, and Start is available.
+2. Start runs one practice-mode scheduler. Starting again does not run a second one.
+3. Stop ends that process. Home says Not running, and the last snapshot is still readable.
+4. A scheduler started in a terminal shows as already running. The window does not stop it.
+5. Closing the window while it owns a scheduler asks first, then stops it.
+6. A config both calendars turned off shows the reason instead of a running scheduler.
+7. Schedule matches `upcoming` for the same number of days, grouped by day, with notify, join, and leave times.
+8. Declined, all-day, and `#nojoin` meetings are visible and marked as not joined. A meeting with no Zoom link is absent.
+9. The same Zoom meeting on both calendars is one row, with both calendar names.
+10. Skip stores the occurrence and says Skipped by you. Restore removes it and clears that occurrence's join and leave rows.
+11. Passcodes and `pwd` values stay hidden until Reveal, and they are absent from the log of a scheduler the window starts.
+12. Settings rejects a bad timezone, a bad regular expression, an unknown overlap choice, and a non-boolean, and a failed save leaves the file unchanged.
+13. Saving while a scheduler is running says that scheduler is still on the old settings.
+14. Google and iCloud setup stores keychain items and never shows them.
+15. Refresh and Google sign-in leave the window responsive.
+
 ## Dependencies
 
 | Package | Why |
@@ -82,6 +117,7 @@ Ctrl-C finishes the current tick, writes the snapshot, and exits.
 | `requests` | Calendar REST calls |
 | `caldav` | iCloud CalDAV |
 | `icalendar` | Parse the VEVENT payloads CalDAV returns |
+| `PySide6` (extra `gui`) | The desktop window. Not installed by `uv sync` alone |
 
 The scheduler uses the standard library (`sqlite3`, `logging`, `signal`, `fcntl`). It does not use APScheduler. Nothing here records, transcribes, or drives the Zoom app. Milestone 3 adds a real joiner behind the same loop.
 

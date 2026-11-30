@@ -239,6 +239,34 @@ def daemon_running(state_path: str | Path) -> bool:
         os.close(fd)
 
 
+def read_snapshot(state_path: str | Path) -> dict | None:
+    """Read the status snapshot without creating a database or taking the lock.
+
+    Returns ``None`` when the database file is missing or has no snapshot row.
+    A locked or unreadable database raises, so the caller can keep the last
+    good copy instead of treating the failure as a first run.
+    """
+
+    import json
+
+    path = Path(state_path).expanduser()
+    if not path.is_file():
+        return None
+    uri = path.resolve().as_uri() + "?mode=ro"
+    connection = sqlite3.connect(uri, uri=True, timeout=1.0)
+    try:
+        connection.execute("PRAGMA busy_timeout=1000")
+        row = connection.execute("SELECT payload FROM snapshot WHERE id = 1").fetchone()
+        if row is None:
+            return None
+        payload = json.loads(row[0])
+        if not isinstance(payload, dict):
+            return None
+        return payload
+    finally:
+        connection.close()
+
+
 def read_skip_keys(state_path: str | Path) -> set[str]:
     """Read skip keys without creating a database or taking the daemon lock."""
 

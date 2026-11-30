@@ -132,3 +132,6 @@ def _age(then: datetime, now: datetime) -> str:
     if seconds < 3600:
         return f"{seconds // 60}m ago"
     return f"{seconds // 3600}h ago"
+
+
+age = _age

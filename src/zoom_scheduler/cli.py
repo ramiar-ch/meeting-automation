@@ -5,10 +5,11 @@ import getpass
 import json
 import logging
 import sys
+from dataclasses import dataclass
 from datetime import datetime, timedelta
 from pathlib import Path
 
-from google_auth_oauthlib.flow import InstalledAppFlow
+from google_auth_oauthlib.flow import InstalledAppFlow, WSGITimeoutError
 
 from zoom_scheduler.audit import configure_logging, log_decision
 from zoom_scheduler.calendar_sources.collect import fetch_meetings
@@ -205,6 +206,19 @@ def cmd_unskip(args: argparse.Namespace) -> int:
     return _change_skip(args, remove=True)
 
 
+def skip_record(plan, now: datetime) -> Skip:
+    """The skip row stored for one occurrence. The title is not part of the key."""
+
+    leave_at = plan.leave_at or plan.meeting.end
+    return Skip(
+        occurrence_key=occurrence_key(plan.meeting),
+        title=plan.meeting.title,
+        start_utc=utc_iso(plan.meeting.start),
+        leave_at_utc=utc_iso(leave_at),
+        created_at=utc_iso(now),
+    )
+
+
 def _change_skip(args: argparse.Namespace, *, remove: bool) -> int:
     settings = load_settings(find_config(args.config))
     configure_logging(settings.log_path, foreground=True, debug=False)
@@ -238,20 +252,12 @@ def _change_skip(args: argparse.Namespace, *, remove: bool) -> int:
                 print(f"  {occurrence_key(plan.meeting)}  {plan.meeting.title}")
             return 1
         plan = matches[0]
-        key = occurrence_key(plan.meeting)
+        record = skip_record(plan, now)
+        key = record.occurrence_key
         if key in state.skip_keys():
             print(f"Already skipped {plan.meeting.title} ({key})")
             return 0
-        leave_at = plan.leave_at or plan.meeting.end
-        state.add_skip(
-            Skip(
-                occurrence_key=key,
-                title=plan.meeting.title,
-                start_utc=utc_iso(plan.meeting.start),
-                leave_at_utc=utc_iso(leave_at),
-                created_at=utc_iso(now),
-            )
-        )
+        state.add_skip(record)
         log_decision(f"SKIP_USER key={key}")
         print(f"Skipped {plan.meeting.title} ({key})")
         return 0
@@ -269,26 +275,64 @@ def _plans_for_skip(settings, now: datetime):
     )
 
 
-def cmd_auth_google(args: argparse.Namespace) -> int:
-    path: Path = args.client_secrets
+@dataclass(frozen=True)
+class CommandResult:
+    """Exit code and the exact lines a command prints."""
+
+    code: int
+    stdout: str = ""
+    stderr: str = ""
+
+
+ICLOUD_SETUP_LINES = (
+    "Create an app-specific password at https://account.apple.com",
+    "Sign-In and Security → App-Specific Passwords.",
+)
+
+
+def _print_result(result: CommandResult) -> int:
+    if result.stdout:
+        sys.stdout.write(result.stdout if result.stdout.endswith("\n") else result.stdout + "\n")
+    if result.stderr:
+        sys.stderr.write(result.stderr if result.stderr.endswith("\n") else result.stderr + "\n")
+    return result.code
+
+
+def auth_google(client_secrets: Path, *, timeout_seconds: int | None = None) -> CommandResult:
+    """Store Google Calendar credentials. The CLI passes no timeout."""
+
+    path = Path(client_secrets)
     if not path.is_file():
-        print(f"Client secrets file not found: {path}", file=sys.stderr)
-        return 2
+        return CommandResult(2, stderr=f"Client secrets file not found: {path}\n")
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
     except json.JSONDecodeError as exc:
-        print(f"Could not parse {path}: {exc}", file=sys.stderr)
-        return 2
+        return CommandResult(2, stderr=f"Could not parse {path}: {exc}\n")
     block = data.get("installed") or data.get("web") if isinstance(data, dict) else None
     if not isinstance(block, dict) or "client_id" not in block or "client_secret" not in block:
-        print("Expected a Google OAuth client JSON (desktop or web) with client_id and client_secret.", file=sys.stderr)
-        return 2
+        return CommandResult(
+            2,
+            stderr="Expected a Google OAuth client JSON (desktop or web) with client_id and client_secret.\n",
+        )
     flow = InstalledAppFlow.from_client_config(data, [GOOGLE_SCOPE])
-    credentials = flow.run_local_server(port=0, access_type="offline", prompt="consent", open_browser=True)
+    try:
+        credentials = flow.run_local_server(
+            port=0,
+            access_type="offline",
+            prompt="consent",
+            open_browser=True,
+            timeout_seconds=timeout_seconds,
+        )
+    except WSGITimeoutError as exc:
+        return CommandResult(2, stderr=f"{exc}\n")
     if not credentials.refresh_token:
-        print("Google did not return a refresh token.", file=sys.stderr)
-        print("Remove this app at https://myaccount.google.com/permissions and run the command again.", file=sys.stderr)
-        return 2
+        return CommandResult(
+            2,
+            stderr=(
+                "Google did not return a refresh token.\n"
+                "Remove this app at https://myaccount.google.com/permissions and run the command again.\n"
+            ),
+        )
     client_id = credentials.client_id or block["client_id"]
     client_secret = credentials.client_secret or block["client_secret"]
     try:
@@ -296,29 +340,44 @@ def cmd_auth_google(args: argparse.Namespace) -> int:
         set_secret(GOOGLE_CLIENT_SECRET, client_secret)
         set_secret(GOOGLE_REFRESH_TOKEN, credentials.refresh_token)
     except RuntimeError as exc:
-        print(exc, file=sys.stderr)
-        return 2
-    print("Stored Google Calendar credentials in the macOS Keychain (service: zoom-scheduler).")
-    print("Scope: calendar.readonly. The client JSON is not saved.")
-    return 0
+        return CommandResult(2, stderr=f"{exc}\n")
+    return CommandResult(
+        0,
+        stdout=(
+            "Stored Google Calendar credentials in the macOS Keychain (service: zoom-scheduler).\n"
+            "Scope: calendar.readonly. The client JSON is not saved.\n"
+        ),
+    )
 
 
-def cmd_auth_icloud(args: argparse.Namespace) -> int:
-    print("Create an app-specific password at https://account.apple.com")
-    print("Sign-In and Security → App-Specific Passwords.")
-    apple_id = (args.apple_id or input("Apple ID: ")).strip()
-    password = getpass.getpass("App-specific password: ").strip()
+def auth_icloud(apple_id: str, password: str) -> CommandResult:
+    """Store an Apple ID and app-specific password. Callers collect the values."""
+
+    apple_id = apple_id.strip()
+    password = password.strip()
     if not apple_id or not password:
-        print("Both an Apple ID and an app-specific password are required.", file=sys.stderr)
-        return 2
+        return CommandResult(2, stderr="Both an Apple ID and an app-specific password are required.\n")
     try:
         set_secret(ICLOUD_APPLE_ID, apple_id)
         set_secret(ICLOUD_APP_PASSWORD, password)
     except RuntimeError as exc:
-        print(exc, file=sys.stderr)
-        return 2
-    print("Stored iCloud CalDAV credentials in the macOS Keychain (service: zoom-scheduler).")
-    return 0
+        return CommandResult(2, stderr=f"{exc}\n")
+    return CommandResult(
+        0,
+        stdout="Stored iCloud CalDAV credentials in the macOS Keychain (service: zoom-scheduler).\n",
+    )
+
+
+def cmd_auth_google(args: argparse.Namespace) -> int:
+    return _print_result(auth_google(args.client_secrets))
+
+
+def cmd_auth_icloud(args: argparse.Namespace) -> int:
+    for line in ICLOUD_SETUP_LINES:
+        print(line)
+    apple_id = (args.apple_id or input("Apple ID: ")).strip()
+    password = getpass.getpass("App-specific password: ").strip()
+    return _print_result(auth_icloud(apple_id, password))
 
 
 def _not_yet(milestone: str) -> int:
